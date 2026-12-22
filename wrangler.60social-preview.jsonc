@@ -6,11 +6,13 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
+  "upload_source_maps": false,
   "limits": { "cpu_ms": 1000 },
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "1520d45ca3134a3399de3c735ef82a98" }],
   "vars": {
     "ANALYTICS_WORKER_PREVIEW": "1",
     "ANALYTICS_VISITOR_CODE": "derived-daily",

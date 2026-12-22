@@ -46,7 +46,7 @@ function websiteReads(websiteId, range) {
       ]),
     }),
     report('retention'),
-    site + '/segments?page=1&pageSize=10',
+    site + '/segments?type=segment&page=1&pageSize=10',
     report('journeys', { steps: '3', startStep: '/sample-first' }),
     report('revenue/stats', { currency: 'GBP' }),
     report('event-data/values', { eventName: 'sample_search', propertyName: 'term' }),
@@ -101,7 +101,8 @@ async function run(token) {
   const websites = [];
   for (const suffix of ['a', 'b']) {
     const businessId = marker + '-' + suffix;
-    const { result: team } = await create('/teams', { name: businessId }, token);
+    // The API returns [team, ownerMembership].
+    const { result: [team] } = await create('/teams', { name: businessId }, token);
     assert.ok(team.id);
     // PUSH cleanup before creation. The deterministic UUID also covers a lost create response.
     deletions.push('/teams/' + team.id, '/websites/' + websiteId(businessId));

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import bcrypt from 'bcryptjs';
-import { adminLogin, call, endpoint, sbsqlPath, secret } from './api.mjs';
+import { adminLogin, call, endpoint, secret } from './api.mjs';
 
 const sql = String.raw`
 \getenv admin_hash TASK651_ADMIN_PASSWORD_HASH
@@ -25,8 +25,19 @@ try {
   if (password.length < 32 || Buffer.byteLength(password) > 72) {
     throw new Error('Provide a 32 to 72 byte random admin password in the Keychain.');
   }
-  const count = execFileSync(sbsqlPath(), ['60social-demo', '-XAtq', '-v', 'ON_ERROR_STOP=1'], {
-    env: { ...process.env, TASK651_ADMIN_PASSWORD_HASH: bcrypt.hashSync(password, 10) },
+  // The restricted engine login owns the tables, so the update must run as that login.
+  const database = new URL(process.env.DATABASE_URL ?? '');
+  const count = execFileSync(process.env.PSQL ?? 'psql', ['-XAtq', '-v', 'ON_ERROR_STOP=1'], {
+    env: {
+      ...process.env,
+      PGHOST: database.hostname,
+      PGPORT: database.port || '5432',
+      PGUSER: decodeURIComponent(database.username),
+      PGDATABASE: database.pathname.slice(1),
+      PGPASSWORD: secret('db-password'),
+      PGSSLMODE: 'require',
+      TASK651_ADMIN_PASSWORD_HASH: bcrypt.hashSync(password, 10),
+    },
     input: sql,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'ignore'],
