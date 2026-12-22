@@ -78,6 +78,13 @@ function decodeHeader(s: string | undefined | null): string | undefined | null {
 }
 
 async function isLocalIp(ip: string) {
+  if (process.env.ANALYTICS_WORKER_PREVIEW === '1') {
+    // is-localhost-ip tries to bind a UDP socket for public addresses.
+    // Workers cannot bind local UDP sockets, so classify the validated literal.
+    const range = ipaddr.process(ip).range();
+    return ['loopback', 'private', 'linkLocal', 'uniqueLocal', 'unspecified'].includes(range);
+  }
+
   try {
     return await isLocalhost(ip);
   } catch {

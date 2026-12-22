@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { adminLogin, call, keychainAccount, login, secret, service } from './api.mjs';
+import { call, login, secret } from './api.mjs';
 import { ensureWebsite, listWebsites, websiteId } from './provision.mjs';
 
 const marker = 'sample-' + randomUUID();
@@ -115,98 +114,95 @@ async function run(token) {
   const mappings = await listWebsites(token);
   for (const website of websites)
     assert.ok(mappings.some(row => row.websiteId === website.websiteId));
-  console.log('Provisioning returned the same IDs twice and listed both sample sites.');
+  console.log('Admin website list returned 200 and included both idempotently provisioned samples.');
 
   const readerId = randomUUID();
   const readerPassword = randomBytes(32).toString('hex');
-  const readerService = service('smoke-reader-password');
-  execFileSync(
-    'security',
-    ['add-generic-password', '-s', readerService, '-a', keychainAccount, '-w', readerPassword],
-    { stdio: 'ignore' },
+  deletions.push('/users/' + readerId);
+  await create(
+    '/users',
+    { id: readerId, username: readerName, password: readerPassword, role: 'view-only' },
+    token,
   );
-  try {
-    deletions.push('/users/' + readerId);
-    await create(
-      '/users',
-      { id: readerId, username: readerName, password: readerPassword, role: 'view-only' },
-      token,
-    );
-    await create(
-      '/teams/' + a.teamId + '/users',
-      { userId: readerId, role: 'team-view-only' },
-      token,
-    );
-    const reader = await login(readerName, readerPassword);
-    assert.equal(reader.user.isAdmin, false);
-    assert.equal(reader.user.role, 'view-only');
+  await create(
+    '/teams/' + a.teamId + '/users',
+    { userId: readerId, role: 'team-view-only' },
+    token,
+  );
+  const reader = await login(readerName, readerPassword);
+  assert.equal(reader.user.isAdmin, false);
+  assert.equal(reader.user.role, 'view-only');
 
-    const send = async (website, path, extra = {}, headers = {}) => {
-      const { result } = await call('/send', {
-        method: 'POST',
-        headers: { ...collectorHeaders, ...headers },
-        body: {
-          type: 'event',
-          payload: {
-            website,
-            hostname: domain,
-            url: path,
-            tag: marker,
-            ip: '192.0.2.17',
-            ...extra,
-          },
-        },
-      });
-      return result;
-    };
-    for (const { websiteId: id } of websites) {
-      const first = await send(id, '/sample-first', { id: 'ignored-1' });
-      const second = await send(id, '/sample-second', { id: 'ignored-2', salt: 'ignored' });
-      assert.ok(first.sessionId);
-      assert.equal(first.sessionId, second.sessionId);
-      await send(id, '/sample-second', { name: 'sample_contact_click' });
-    }
-    const optOut = await send(a.websiteId, '/sample-opt-out', {}, { 'sec-gpc': '1' });
-    assert.equal(optOut.reason, 'privacy-preference');
-
-    const range = { startAt, endAt: Date.now() + 300_000, timezone: 'Europe/London' };
-    const query = new URLSearchParams(range);
-    const stats = id => '/websites/' + id + '/stats?' + query;
-    for (const { websiteId: id } of websites) {
-      const { result } = await call(stats(id), { token });
-      assert.equal(result.pageviews, 2);
-      assert.equal(result.visitors, 1);
-      const eventStats = await call('/websites/' + id + '/events/stats?' + query, { token });
-      assert.equal(eventStats.result?.data?.events, 1);
-    }
-    const statsStarted = performance.now();
-    const own = await call(stats(a.websiteId), { token: reader.token });
-    console.log('Warm authenticated stats HTTP request: ' + Math.round(performance.now() - statsStarted) + ' ms.');
-    assert.equal(own.result.visitors, 1);
-    assert.equal(own.result.pageviews, 2);
-    const recording = await call('/record', {
+  const send = async (website, path, extra = {}, headers = {}) => {
+    const { result } = await call('/send', {
       method: 'POST',
-      headers: collectorHeaders,
-      body: { type: 'heatmap' },
-      allow: [404],
+      headers: { ...collectorHeaders, ...headers },
+      body: {
+        type: 'event',
+        payload: {
+          website,
+          hostname: domain,
+          url: path,
+          tag: marker,
+          ip: '192.0.2.17',
+          ...extra,
+        },
+      },
     });
-    assert.equal(recording.status, 404);
-    const recorderConfig = await call('/websites/' + a.websiteId + '/recorder', {
-      token: reader.token,
-      allow: [404],
-    });
-    assert.equal(recorderConfig.status, 404);
-    console.log(
-      'Both sites returned 2 views, 1 visitor and 1 event. GPC wrote zero views. Recorder and config returned 404.',
-    );
-    await checkReadIsolation(a.websiteId, b.websiteId, range, token, reader.token);
-  } finally {
-    execFileSync(
-      'security',
-      ['delete-generic-password', '-s', readerService, '-a', keychainAccount],
-      { stdio: 'ignore' },
-    );
+    return result;
+  };
+  for (const { websiteId: id } of websites) {
+    const first = await send(id, '/sample-first', { id: 'ignored-1' });
+    const second = await send(id, '/sample-second', { id: 'ignored-2', salt: 'ignored' });
+    assert.ok(first.sessionId);
+    assert.equal(first.sessionId, second.sessionId);
+    await send(id, '/sample-second', { name: 'sample_contact_click' });
   }
+  const optOut = await send(a.websiteId, '/sample-opt-out', {}, { 'sec-gpc': '1' });
+  assert.equal(optOut.reason, 'privacy-preference');
+
+  const range = { startAt, endAt: Date.now() + 300_000, timezone: 'Europe/London' };
+  const query = new URLSearchParams(range);
+  const stats = id => '/websites/' + id + '/stats?' + query;
+  for (const { websiteId: id } of websites) {
+    const { status, result } = await call(stats(id), { token });
+    assert.equal(status, 200);
+    assert.equal(result.pageviews, 2);
+    assert.equal(result.visitors, 1);
+    const eventStats = await call('/websites/' + id + '/events/stats?' + query, { token });
+    assert.equal(eventStats.result?.data?.events, 1);
+  }
+  const checkStats = async token => {
+    const started = performance.now();
+    const { status, result } = await call(stats(a.websiteId), { token });
+    assert.equal(status, 200);
+    assert.equal(result.visitors, 1);
+    assert.equal(result.pageviews, 2);
+    return Math.round(performance.now() - started);
+  };
+  console.log('Warm reader stats returned 200 in ' + (await checkStats(reader.token)) + ' ms.');
+  const sequential = [];
+  for (let i = 0; i < 20; i++) sequential.push(await checkStats(token));
+  const concurrent = await Promise.all(Array.from({ length: 5 }, () => checkStats(token)));
+  console.log('Admin sample stats returned 200 on all load checks.');
+  console.log(`20 sequential requests: ${Math.min(...sequential)}–${Math.max(...sequential)} ms each.`);
+  console.log(`5 concurrent requests: ${Math.min(...concurrent)}–${Math.max(...concurrent)} ms each.`);
+  const recording = await call('/record', {
+    method: 'POST',
+    headers: collectorHeaders,
+    body: { type: 'heatmap' },
+    allow: [404],
+  });
+  assert.equal(recording.status, 404);
+  const recorderConfig = await call('/websites/' + a.websiteId + '/recorder', {
+    token: reader.token,
+    allow: [404],
+  });
+  assert.equal(recorderConfig.status, 404);
+  console.log(
+    'Both sites returned 2 views, 1 visitor and 1 event. GPC wrote zero views. Recorder and config returned 404.',
+  );
+  await checkReadIsolation(a.websiteId, b.websiteId, range, token, reader.token);
 }
 
 try {
@@ -218,8 +214,16 @@ try {
   });
   assert.equal(oldLogin.status, 401);
   assert.ok(!oldLogin.result?.token);
-  console.log('Seeded admin login returned 401. First HTTP request: ' + Math.round(performance.now() - firstRequestStarted) + ' ms.');
-  const token = await adminLogin();
+  const firstRequestMs = Math.round(performance.now() - firstRequestStarted);
+  console.log(`Seeded admin login returned 401. First HTTP request: ${firstRequestMs} ms.`);
+  const { status, result: admin } = await call('/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: secret('admin-password') },
+  });
+  assert.equal(status, 200);
+  assert.ok(admin?.token && admin.user?.isAdmin && !admin.user.passwordChangeRequired);
+  console.log('Current admin login returned 200.');
+  const { token } = admin;
   try {
     await run(token);
   } finally {

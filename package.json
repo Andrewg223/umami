@@ -18,6 +18,7 @@
     "build": "npm-run-all check:env build:db check:db build:tracker build:recorder build:geo build:openapi build:packages build:app",
     "start": "next start",
     "build:docker": "npm-run-all build:db build:tracker build:recorder build:geo build:openapi build:packages build:app",
+    "build:worker": "sh scripts/60social/build-worker.sh",
     "start:docker": "npm-run-all check:db update:tracker start:server",
     "start-docker": "pnpm run start:docker",
     "start:env": "node scripts/start-env.js",

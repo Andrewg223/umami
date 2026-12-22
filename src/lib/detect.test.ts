@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { getLocation, hasBlockedIp } from './detect';
 import { getIpAddress } from './ip';
 
@@ -24,6 +24,10 @@ beforeEach(() => {
   delete process.env.IGNORE_ASN;
   delete process.env.IGNORE_IP;
   delete process.env.SKIP_LOCATION_HEADERS;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 test('getIpAddress: Custom header', () => {
@@ -82,6 +86,17 @@ test('getLocation: treats localhost check errors as non-local', async () => {
     region: 'US-CA',
     city: 'Los Angeles',
   });
+});
+
+test('getLocation: Worker classifies IP literals without a UDP bind', async () => {
+  vi.stubEnv('ANALYTICS_WORKER_PREVIEW', '1');
+  vi.stubEnv('ANALYTICS_GEO_FILE', 'off');
+  const headers = new Headers({ 'cf-ipcountry': 'GB' });
+
+  await expect(getLocation('192.0.2.17', headers, false)).resolves.toMatchObject({ country: 'GB' });
+  await expect(getLocation('127.0.0.1', headers, false)).resolves.toBeNull();
+  await expect(getLocation('fd00::1', headers, false)).resolves.toBeNull();
+  expect(isLocalhost.default).not.toHaveBeenCalled();
 });
 
 test('hasBlockedIp: returns false for malformed client ip with cidr block', async () => {
