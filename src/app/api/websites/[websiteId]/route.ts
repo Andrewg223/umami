@@ -1,7 +1,5 @@
-import type { Prisma } from '@/generated/prisma/client';
 import { ENTITY_TYPE } from '@/lib/constants';
 import { uuid } from '@/lib/crypto';
-import { getRecorderConfig, getRecorderEnabled } from '@/lib/recorder';
 import { parseRequest } from '@/lib/request';
 import { badRequest, json, ok, serverError, unauthorized } from '@/lib/response';
 import { canDeleteWebsite, canUpdateWebsite, canViewSharedWebsite } from '@/permissions';
@@ -60,22 +58,14 @@ export async function POST(
       return badRequest({ message: 'Website not found.' });
     }
 
-    const nextReplayConfig = getRecorderConfig(
-      replayConfig === null
-        ? {}
-        : {
-            ...getRecorderConfig(currentWebsite.replayConfig),
-            ...(replayConfig ?? {}),
-          },
-    );
+    if (replayConfig != null) {
+      return badRequest({ message: 'Recording is disabled.' });
+    }
 
     const website = await updateWebsite(websiteId, {
       name,
       domain,
-      ...(replayConfig !== undefined && {
-        replayConfig: nextReplayConfig as Prisma.InputJsonObject,
-        recorderEnabled: getRecorderEnabled(nextReplayConfig),
-      }),
+      recorderEnabled: false,
     });
 
     if (shareId === null) {

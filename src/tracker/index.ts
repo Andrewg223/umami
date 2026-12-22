@@ -303,8 +303,6 @@ type MetricEntry = PerformanceEntry & {
   const hostUrl = config('host-url');
   const distinctId = config('distinct-id') || undefined;
   const tag = config('tag') || undefined;
-  const salt = config('salt') || undefined;
-  const saltRotation = config('salt-rotation');
   const autoTrack = config('auto-track') !== _false;
   const dnt = config('do-not-track') === _true;
   const excludeSearch = config('exclude-search') === _true;
@@ -347,16 +345,6 @@ type MetricEntry = PerformanceEntry & {
   const stripOrigin = (url: string): string =>
     url === origin || url?.startsWith(`${origin}/`) ? url.slice(origin.length) : url;
 
-  // Evaluated per payload so a long-lived page still rotates.
-  const getSalt = () => {
-    if (salt) return salt;
-    const length = { hourly: 13, daily: 10, weekly: 10, monthly: 7 }[saltRotation as string];
-    if (!length) return undefined;
-    const now = new Date();
-    if (saltRotation === 'weekly') now.setUTCDate(now.getUTCDate() - now.getUTCDay());
-    return now.toISOString().slice(0, length);
-  };
-
   const getPayload = () => ({
     website,
     screen,
@@ -367,7 +355,6 @@ type MetricEntry = PerformanceEntry & {
     referrer: stripOrigin(currentRef),
     tag,
     id: identity ? identity : undefined,
-    salt: getSalt(),
   });
 
   const hasDoNotTrack = () => {
@@ -483,6 +470,7 @@ type MetricEntry = PerformanceEntry & {
     disabled ||
     !website ||
     localStorage?.getItem('umami.disabled') ||
+    (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true ||
     (window.name === 'umami.disabled' && top !== window) ||
     (domain && !domains.includes(hostname)) ||
     (dnt && hasDoNotTrack());

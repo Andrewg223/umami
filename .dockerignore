@@ -16,3 +16,6 @@ playwright.api.config.ts
 docker-compose.test.yml
 playwright-report
 test-results
+
+.open-next
+build-task651.log

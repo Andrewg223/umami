@@ -154,8 +154,7 @@ test('POST issues an unrestricted session when 2FA is not required', async () =>
   );
 });
 
-test('POST tells the seeded administrator to change its initial password', async () => {
-  // The app relies on this flag to show the password dialog right after login.
+test("POST refuses the seeded administrator's initial password", async () => {
   mocks.findTwoFactorAuth.mockResolvedValue(null);
   mocks.hasDefaultPassword.mockReturnValue(true);
 
@@ -164,9 +163,8 @@ test('POST tells the seeded administrator to change its initial password', async
   expect(mocks.hasDefaultPassword).toHaveBeenCalledWith(
     expect.objectContaining({ id: 'user-1', password: 'hashed-password' }),
   );
-  await expect(response.json()).resolves.toMatchObject({
-    user: { passwordChangeRequired: true },
-  });
+  expect(response.status).toBe(401);
+  expect(mocks.createSecureToken).not.toHaveBeenCalled();
 });
 
 test('POST does not flag users whose password has been changed', async () => {

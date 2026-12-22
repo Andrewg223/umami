@@ -1,26 +1,22 @@
 import { isbot } from 'isbot';
 import clickhouse from '@/lib/clickhouse';
-import { type CollectionCache, resolveIdentifiedSession } from '@/lib/collection-session';
-import { CACHE_TOKEN_TYPE, COLLECTION_TYPE, EVENT_TYPE, FIELD_LENGTH } from '@/lib/constants';
-import { hash, secret } from '@/lib/crypto';
+import { type CollectionCache, resolveCollectionSession } from '@/lib/collection-session';
+import { CACHE_TOKEN_TYPE, COLLECTION_TYPE, EVENT_TYPE } from '@/lib/constants';
+import { secret } from '@/lib/crypto';
 import { getClientInfo, hasBlockedIp } from '@/lib/detect';
-import { truncateString } from '@/lib/format';
 import { createToken, parseToken } from '@/lib/jwt';
 import { fetchWebsite } from '@/lib/load';
+import { checkCollectionRequest } from '@/lib/preview-collection';
 import { parseRequest } from '@/lib/request';
 import { badRequest, forbidden, json, serverError } from '@/lib/response';
 import { safeDecodeURI, safeDecodeURIComponent } from '@/lib/url';
-import {
-  createSession,
-  saveEvent,
-  saveSessionData,
-  saveSessionLink,
-  tryClaimAnonymousSession,
-  updateSession,
-} from '@/queries/sql';
+import { createSession, saveEvent } from '@/queries/sql';
 import { collectionSchema } from './request-schema';
 
 export async function POST(request: Request) {
+  const blocked = checkCollectionRequest(request);
+  if (blocked) return blocked;
+
   try {
     const { body, error } = await parseRequest(request, collectionSchema, { skipAuth: true });
 
@@ -35,10 +31,12 @@ export async function POST(request: Request) {
       return collectError(request, payload);
     }
 
+    if (!payload.website || type === COLLECTION_TYPE.identify) {
+      return badRequest({ message: 'Only website events and performance are accepted.' });
+    }
+
     const {
       website: websiteId,
-      pixel: pixelId,
-      link: linkId,
       hostname,
       screen,
       language,
@@ -48,9 +46,6 @@ export async function POST(request: Request) {
       data,
       title,
       tag,
-      timestamp,
-      id,
-      salt,
       lcp,
       inp,
       cls,
@@ -58,74 +53,39 @@ export async function POST(request: Request) {
       ttfb,
     } = payload;
 
-    const sourceId = websiteId || pixelId || linkId;
+    const info = await getClientInfo(request, payload);
+    const { ip, userAgent, browser, os, device, country, region, city } = info;
 
-    // Cache check
+    if (isbot(userAgent)) return json({ beep: 'boop' });
+    if (await hasBlockedIp(ip)) return forbidden();
+
+    const website = await fetchWebsite(websiteId);
+    if (!website || website.deletedAt) {
+      return badRequest({ message: 'Website not found.' });
+    }
+
     let cache: CollectionCache | null = null;
-
-    if (websiteId) {
-      const cacheHeader = request.headers.get('x-umami-cache');
-
-      if (cacheHeader) {
-        const result = await parseToken(cacheHeader, secret());
-
-        if (result?.type === CACHE_TOKEN_TYPE && result.websiteId === websiteId) {
-          cache = result;
-        }
-      }
-
-      // Find website. Account collection blocks are enforced by the cloud gateway.
-      if (!cache?.websiteId) {
-        const website = await fetchWebsite(websiteId);
-
-        if (!website) {
-          return badRequest({ message: 'Website not found.' });
-        }
+    const cacheHeader = request.headers.get('x-umami-cache');
+    if (cacheHeader) {
+      const result = await parseToken(cacheHeader, secret());
+      if (result?.type === CACHE_TOKEN_TYPE && result.websiteId === websiteId) {
+        cache = result;
       }
     }
 
-    // Carried forward in the cache token so repeat identify calls skip identity writes
-    let sessionLinkId = cache?.sessionLinkId;
-
-    // Client info
-    const { ip, userAgent, device, browser, os, country, region, city } = await getClientInfo(
-      request,
-      payload,
-    );
-
-    // Bot check
-    if (!process.env.DISABLE_BOT_CHECK && isbot(userAgent)) {
-      return json({ beep: 'boop' });
-    }
-
-    // IP block
-    if (await hasBlockedIp(ip)) {
-      return forbidden();
-    }
-
-    const createdAt = timestamp !== undefined ? new Date(timestamp * 1000) : new Date();
-    const distinctId = truncateString(id, FIELD_LENGTH.distinctId);
-
-    const { sessionId, visitId, iat, sessionDrift } = await resolveIdentifiedSession({
-      websiteId,
-      sourceId,
+    const createdAt = new Date();
+    const { sessionId, visitId, iat, linked } = resolveCollectionSession({
+      sourceId: websiteId,
       ip,
       userAgent,
-      distinctId,
-      salt,
       createdAt,
       cache,
-      historical: timestamp !== undefined,
-      claimSession: tryClaimAnonymousSession,
     });
 
-    const shouldEnsureSession = !clickhouse.enabled && sessionDrift;
-
-    // Create a session if not found
-    if ((!clickhouse.enabled && !cache?.sessionId) || shouldEnsureSession) {
+    if (!clickhouse.enabled && sessionId !== cache?.sessionId) {
       await createSession({
         id: sessionId,
-        websiteId: sourceId,
+        websiteId,
         browser,
         os,
         device,
@@ -134,7 +94,6 @@ export async function POST(request: Request) {
         country,
         region,
         city,
-        distinctId,
         createdAt,
       });
     }
@@ -196,16 +155,10 @@ export async function POST(request: Request) {
         }
       }
 
-      const eventType = linkId
-        ? EVENT_TYPE.linkEvent
-        : pixelId
-          ? EVENT_TYPE.pixelEvent
-          : name
-            ? EVENT_TYPE.customEvent
-            : EVENT_TYPE.pageView;
+      const eventType = name ? EVENT_TYPE.customEvent : EVENT_TYPE.pageView;
 
       await saveEvent({
-        websiteId: sourceId,
+        websiteId,
         sessionId,
         visitId,
         eventType,
@@ -221,7 +174,6 @@ export async function POST(request: Request) {
         referrerDomain,
 
         // Session
-        distinctId,
         browser,
         os,
         device,
@@ -251,50 +203,13 @@ export async function POST(request: Request) {
         lifatid,
         twclid,
       });
-    } else if (type === COLLECTION_TYPE.identify) {
-      if (websiteId && distinctId) {
-        const newLinkId = hash(sessionId, distinctId);
-
-        if (sessionLinkId !== newLinkId) {
-          // Best-effort: identity link failures must not block the session data write below.
-          try {
-            await Promise.all([
-              saveSessionLink({
-                websiteId,
-                sessionId,
-                distinctId,
-                createdAt,
-              }),
-              updateSession({
-                websiteId,
-                sessionId,
-                distinctId,
-              }),
-            ]);
-            sessionLinkId = newLinkId;
-          } catch (e) {
-            // eslint-disable-next-line no-console
-            console.error('Failed to save session link:', e);
-          }
-        }
-      }
-
-      if (data) {
-        await saveSessionData({
-          websiteId,
-          sessionId,
-          sessionData: data,
-          distinctId,
-          createdAt,
-        });
-      }
     } else if (type === COLLECTION_TYPE.performance) {
       const base = hostname ? `https://${hostname}` : 'https://localhost';
       const currentUrl = new URL(url, base);
       const urlPath = currentUrl.pathname === '/undefined' ? '' : currentUrl.pathname;
 
       await saveEvent({
-        websiteId: sourceId,
+        websiteId,
         sessionId,
         visitId,
         urlPath,
@@ -317,13 +232,15 @@ export async function POST(request: Request) {
       });
     }
 
+    if (!linked) return json({ ok: true });
+
     const token = createToken(
-      { websiteId, sessionId, visitId, iat, sessionLinkId, type: CACHE_TOKEN_TYPE },
+      { websiteId, sessionId, visitId, iat, type: CACHE_TOKEN_TYPE },
       secret(),
     );
 
     return json({ cache: token, sessionId, visitId });
-  } catch (e) {
-    return serverError(e);
+  } catch {
+    return serverError('Collection failed.');
   }
 }

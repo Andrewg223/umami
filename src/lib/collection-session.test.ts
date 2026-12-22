@@ -1,93 +1,54 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
-import { resolveCollectionSession, resolveIdentifiedSession } from './collection-session';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { resolveCollectionSession } from './collection-session';
 
-vi.hoisted(() => {
-  process.env.APP_SECRET ??= 'test-app-secret';
-});
-
-const base = {
+const visitor = {
   sourceId: '2e2fc91f-77a7-4e5d-a7b1-18a74c67b4e0',
   ip: '192.0.2.1',
   userAgent: 'Desktop Browser',
-  createdAt: new Date('2026-10-15T12:00:00Z'),
 };
 
-const sessionId = (overrides: Partial<Parameters<typeof resolveCollectionSession>[0]> = {}) =>
-  resolveCollectionSession({ ...base, ...overrides }).sessionId;
+const at = (utc: string) => resolveCollectionSession({ ...visitor, createdAt: new Date(utc) });
 
-afterEach(() => {
-  delete process.env.ENABLE_CLIENT_SALT;
+beforeEach(() => {
+  vi.stubEnv('APP_SECRET', 'fixture-app-secret');
+  vi.stubEnv('ANALYTICS_VISITOR_SECRET', 'fixture-visitor-key');
+  vi.stubEnv('ANALYTICS_VISITOR_CODE', 'derived-daily');
+  vi.stubEnv('SALT_ROTATION', 'daily');
 });
+afterEach(() => vi.unstubAllEnvs());
 
-describe('client salt', () => {
-  test('is ignored unless ENABLE_CLIENT_SALT is set', () => {
-    expect(sessionId({ salt: '2026-10-15' })).toBe(sessionId());
+describe('London daily visitor codes', () => {
+  test('same visitor on the same London day keeps the code', () => {
+    expect(at('2026-06-14T23:01:00Z').sessionId).toBe(at('2026-06-15T22:59:00Z').sessionId);
   });
 
-  describe('with ENABLE_CLIENT_SALT', () => {
-    test('leaves unsalted session IDs unchanged', () => {
-      const unsalted = sessionId();
-      process.env.ENABLE_CLIENT_SALT = '1';
-
-      expect(sessionId()).toBe(unsalted);
-      expect(sessionId({ salt: '' })).toBe(unsalted);
-    });
-
-    test('keeps the same salt on the same session and splits different salts', () => {
-      process.env.ENABLE_CLIENT_SALT = '1';
-
-      expect(sessionId({ salt: '2026-10-15' })).toBe(sessionId({ salt: '2026-10-15' }));
-      expect(sessionId({ salt: '2026-10-15' })).not.toBe(sessionId({ salt: '2026-10-16' }));
-      expect(sessionId({ salt: '2026-10-15' })).not.toBe(sessionId());
-    });
-
-    test('still rotates when the server salt period rolls over', () => {
-      process.env.ENABLE_CLIENT_SALT = '1';
-      const salt = 'fixed-client-value';
-
-      expect(sessionId({ salt })).not.toBe(
-        sessionId({ salt, createdAt: new Date('2026-11-15T12:00:00Z') }),
-      );
-    });
-  });
-});
-
-describe('resolveIdentifiedSession', () => {
-  const anonymous = resolveCollectionSession(base);
-  const cache = {
-    websiteId: base.sourceId,
-    sessionId: anonymous.sessionId,
-    visitId: anonymous.visitId,
-    iat: Math.floor(Date.now() / 1000),
-  };
-  const identified = (claimSession: () => Promise<boolean>) =>
-    resolveIdentifiedSession({
-      ...base,
-      websiteId: base.sourceId,
-      distinctId: 'user-1',
-      cache,
-      claimSession,
-    });
-
-  test('reuses the anonymous session once the identity claims it', async () => {
-    const session = await identified(async () => true);
-
-    expect(session.sessionId).toBe(anonymous.sessionId);
-    expect(session.visitId).toBe(anonymous.visitId);
-    expect(session.sessionDrift).toBe(false);
+  test.each([
+    ['winter midnight', '2026-01-15T23:59:59Z', '2026-01-16T00:00:00Z'],
+    ['summer midnight', '2026-06-15T22:59:59Z', '2026-06-15T23:00:00Z'],
+    ['spring change day ends', '2026-03-29T22:59:59Z', '2026-03-29T23:00:00Z'],
+    ['autumn change day ends', '2026-10-25T23:59:59Z', '2026-10-26T00:00:00Z'],
+  ])('rotates at %s', (_label, a, b) => {
+    expect(at(a).sessionId).not.toBe(at(b).sessionId);
   });
 
-  test('starts an identified session when the claim is refused', async () => {
-    const session = await identified(async () => false);
-
-    expect(session.sessionId).toBe(sessionId({ distinctId: 'user-1' }));
+  test.each([
+    ['spring jump', '2026-03-29T00:59:59Z', '2026-03-29T01:00:00Z'],
+    ['autumn repeated hour', '2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'],
+  ])('same visitor stays on one London day across %s', (_label, a, b) => {
+    expect(at(a).sessionId).toBe(at(b).sessionId);
   });
 
-  test('starts an identified session when the claim fails', async () => {
-    const session = await identified(async () => {
-      throw new Error('unavailable');
-    });
+  test('rotation of the server key changes the code', () => {
+    const day = '2026-06-15T10:00:00Z';
+    const original = at(day).sessionId;
+    vi.stubEnv('ANALYTICS_VISITOR_SECRET', 'other-fixture-visitor-key');
+    expect(at(day).sessionId).not.toBe(original);
+  });
 
-    expect(session.sessionId).toBe(sessionId({ distinctId: 'user-1' }));
+  test('off mode assigns independent internal IDs without a visitor code', () => {
+    vi.stubEnv('ANALYTICS_VISITOR_CODE', 'off');
+    const day = '2026-06-15T10:00:00Z';
+    expect(at(day).linked).toBe(false);
+    expect(at(day).sessionId).not.toBe(at(day).sessionId);
   });
 });

@@ -1,7 +1,6 @@
 import { getQueryFilters, parseRequest, setWebsiteDate } from '@/lib/request';
 import { json, unauthorized } from '@/lib/response';
 import { reportResultSchema } from '@/lib/schema';
-import { canViewWebsiteSection } from '@/permissions';
 import {
   getPerformance,
   type PerformanceParameters,
@@ -17,7 +16,7 @@ export async function POST(request: Request) {
 
   const { websiteId } = body;
 
-  if (!(await canViewWebsiteSection(auth, websiteId, 'performance'))) {
+  if (!auth?.user?.isAdmin) {
     return unauthorized();
   }
 

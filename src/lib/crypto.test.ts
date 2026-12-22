@@ -61,45 +61,26 @@ describe('md5', () => {
 });
 
 describe('getSalt', () => {
-  const date = new Date('2026-09-17T15:30:00Z');
-  const sameDay = new Date('2026-09-17T18:00:00Z');
-  const nextDay = new Date('2026-09-18T15:30:00Z');
-  const nextMonth = new Date('2026-10-17T15:30:00Z');
+  const instant = new Date('2026-03-29T22:59:59Z');
+  const key = 'fixture-visitor-key';
 
-  test('defaults to monthly rotation when unset or empty', () => {
-    const monthly = getSalt('monthly', date);
-
-    expect(getSalt(undefined, date)).toBe(monthly);
-    expect(getSalt('', date)).toBe(monthly);
-    expect(getSalt('   ', date)).toBe(monthly);
-    expect(getSalt(undefined, nextDay)).toBe(monthly);
-    expect(getSalt(undefined, nextMonth)).not.toBe(monthly);
+  test('defaults to London daily and changes at London midnight', () => {
+    expect(getSalt(undefined, instant, key)).toBe(getSalt('daily', instant, key));
+    expect(getSalt('day', instant, key)).toBe(getSalt('daily', instant, key));
+    expect(getSalt('daily', instant, key)).not.toBe(
+      getSalt('daily', new Date('2026-03-29T23:00:00Z'), key),
+    );
   });
 
-  test('accepts both short and long period names', () => {
-    expect(getSalt('day', date)).toBe(getSalt('daily', date));
-    expect(getSalt('week', date)).toBe(getSalt('weekly', date));
-    expect(getSalt('month', date)).toBe(getSalt('monthly', date));
-    expect(getSalt('Daily', date)).toBe(getSalt('daily', date));
+  test('rejects empty secrets and unsupported rotation', () => {
+    expect(() => getSalt('daily', instant, '')).toThrow('ANALYTICS_VISITOR_SECRET');
+    expect(() => getSalt('monthly', instant, key)).toThrow('SALT_ROTATION');
   });
 
-  test('daily rotation changes each day', () => {
-    expect(getSalt('daily', date)).toBe(getSalt('daily', sameDay));
-    expect(getSalt('daily', date)).not.toBe(getSalt('daily', nextDay));
-  });
-
-  test('monthly rotation changes each month', () => {
-    expect(getSalt('monthly', date)).toBe(getSalt('monthly', nextDay));
-    expect(getSalt('monthly', date)).not.toBe(getSalt('monthly', nextMonth));
-  });
-
-  test('uses the hash of any other string as a fixed salt', () => {
-    const salt = getSalt('my-custom-salt', date);
-
-    expect(salt).toBe(hash('my-custom-salt'));
-    expect(salt).not.toContain('my-custom-salt');
-    expect(getSalt('my-custom-salt', nextMonth)).toBe(salt);
-    expect(getSalt('other-salt', date)).not.toBe(salt);
+  test('depends on the server secret', () => {
+    expect(getSalt('daily', instant, key)).not.toBe(
+      getSalt('daily', instant, 'different-fixture-key'),
+    );
   });
 });
 

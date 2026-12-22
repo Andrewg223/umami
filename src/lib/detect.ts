@@ -110,6 +110,8 @@ export async function getLocation(ip: string = '', headers: Headers, skipHeaders
     }
   }
 
+  if (process.env.ANALYTICS_GEO_FILE === 'off') return null;
+
   // Database lookup
   if (!globalThis[MAXMIND]) {
     const dir = path.join(process.cwd(), 'geo');
@@ -139,8 +141,9 @@ export async function getClientInfo(request: Request, payload: Record<string, an
   const ip = payload?.ip || getIpAddress(request.headers);
   const location = await getLocation(ip, request.headers, !!payload?.ip);
   const country = safeDecodeURIComponent(location?.country);
-  const region = safeDecodeURIComponent(location?.region);
-  const city = safeDecodeURIComponent(location?.city);
+  const storeCityRegion = process.env.ANALYTICS_STORE_CITY_REGION === '1';
+  const region = storeCityRegion ? safeDecodeURIComponent(location?.region) : undefined;
+  const city = storeCityRegion ? safeDecodeURIComponent(location?.city) : undefined;
   const browser = payload?.browser ?? browserName(userAgent);
   const os = payload?.os ?? (detectOS(userAgent) as string);
   const device = payload?.device ?? getDevice(userAgent, payload?.screen);

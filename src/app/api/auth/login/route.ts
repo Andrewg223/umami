@@ -24,12 +24,11 @@ export async function POST(request: Request) {
 
   const user = await getUserByUsername(username, { includePassword: true });
 
-  if (!user || !checkPassword(password, user.password)) {
+  if (!user || hasDefaultPassword(user) || !checkPassword(password, user.password)) {
     return unauthorized({ code: 'incorrect-username-password' });
   }
 
   const { id, role, createdAt } = user;
-  const passwordChangeRequired = hasDefaultPassword(user);
   const cloudMode = !!process.env.CLOUD_MODE;
 
   // Check if 2FA is enabled for this user
@@ -77,7 +76,7 @@ export async function POST(request: Request) {
       role,
       createdAt,
       isAdmin: role === ROLES.admin,
-      passwordChangeRequired,
+      passwordChangeRequired: false,
       teams,
     },
   });

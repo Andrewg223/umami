@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { startOfDay, startOfMonth, startOfWeek } from 'date-fns';
 import { v4, v5, v7 } from 'uuid';
 import { getAppSecret } from './app-secret';
 
@@ -70,33 +69,31 @@ export function createAuthKey() {
   return crypto.randomBytes(16).toString('hex');
 }
 
-const SALT_ROTATION_PERIODS: Record<string, (date: Date) => Date> = {
-  day: startOfDay,
-  daily: startOfDay,
-  week: startOfWeek,
-  weekly: startOfWeek,
-  month: startOfMonth,
-  monthly: startOfMonth,
-};
+const londonDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 
-/**
- * Session salt, controlled by SALT_ROTATION:
- * - unset/empty: rotates monthly (default)
- * - day/daily, week/weekly, month/monthly: rotates on that period
- * - any other string: a fixed salt derived from that string (no rotation)
- */
-export function getSalt(saltRotation: string | undefined, createdAt: Date): string {
-  const value = saltRotation?.trim();
+export function getVisitorSecret() {
+  const value = process.env.ANALYTICS_VISITOR_SECRET;
+  if (!value?.trim()) throw new Error('ANALYTICS_VISITOR_SECRET is required.');
+  return value;
+}
 
-  if (!value) {
-    return hash(startOfMonth(createdAt).toUTCString());
-  }
+export function getSalt(
+  rotation: string | undefined,
+  createdAt: Date,
+  visitorSecret = getVisitorSecret(),
+) {
+  if (!visitorSecret.trim()) throw new Error('ANALYTICS_VISITOR_SECRET is required.');
+  const period = (rotation ?? 'daily').trim().toLowerCase();
+  if (period !== 'daily' && period !== 'day') throw new Error('SALT_ROTATION must be daily.');
 
-  const startOfPeriod = SALT_ROTATION_PERIODS[value.toLowerCase()];
-
-  if (startOfPeriod) {
-    return hash(startOfPeriod(createdAt).toUTCString());
-  }
-
-  return hash(value);
+  return crypto
+    .createHmac('sha256', visitorSecret)
+    .update('60social:visitor-day:v1:')
+    .update(londonDate.format(createdAt))
+    .digest('hex');
 }
