@@ -1,3 +1,4 @@
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { readReplicas } from '@prisma/extension-read-replicas';
 import debug from 'debug';
@@ -749,7 +750,7 @@ async function executeRawQuery(
     return `$${params.length}${type ?? ''}`;
   });
 
-  const queryClient = getRawQueryClient(client, {
+  const queryClient = getRawQueryClient(getRuntimeClient(), {
     useReplica: !!process.env.DATABASE_REPLICA_URL,
     write,
   });
@@ -770,6 +771,7 @@ async function writeRawQuery(sql: string, data: Record<string, any>, name?: stri
 }
 
 async function pagedQuery<T>(model: string, criteria: T, filters?: QueryFilters) {
+  const client = getRuntimeClient();
   const { page = 1, pageSize, orderBy, sortDescending = false, search } = filters || {};
   const size = +pageSize || DEFAULT_PAGE_SIZE;
 
@@ -862,7 +864,7 @@ function getSearchParameters(query: string, filters: Record<string, any>[]) {
 }
 
 function transaction(input: any, options?: any) {
-  return client.$transaction(input, options);
+  return getRuntimeClient().$transaction(input, options);
 }
 
 export function getSchema() {
@@ -877,6 +879,20 @@ export function getSchema() {
   return connectionUrl.searchParams.get('schema');
 }
 
+function createPrismaClient(adapter: PrismaPg, logQuery?: string) {
+  const client = new PrismaClient({
+    adapter,
+    errorFormat: 'pretty',
+    ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
+  });
+
+  if (logQuery) {
+    client.$on('query', log);
+  }
+
+  return client;
+}
+
 function getClient() {
   const url = process.env.DATABASE_URL;
   const replicaUrl = process.env.DATABASE_REPLICA_URL;
@@ -889,34 +905,15 @@ function getClient() {
   const schema = getSchema();
 
   const baseAdapter = new PrismaPg({ connectionString: url }, { schema });
-
-  const baseClient = new PrismaClient({
-    adapter: baseAdapter,
-    errorFormat: 'pretty',
-    ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
-  });
-
-  if (logQuery) {
-    baseClient.$on('query', log);
-  }
+  const baseClient = createPrismaClient(baseAdapter, logQuery);
 
   if (!replicaUrl) {
     log('Prisma initialized');
-    globalThis[PRISMA] ??= baseClient;
     return baseClient;
   }
 
   const replicaAdapter = new PrismaPg({ connectionString: replicaUrl }, { schema });
-
-  const replicaClient = new PrismaClient({
-    adapter: replicaAdapter,
-    errorFormat: 'pretty',
-    ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
-  });
-
-  if (logQuery) {
-    replicaClient.$on('query', log);
-  }
+  const replicaClient = createPrismaClient(replicaAdapter, logQuery);
 
   const extended = baseClient.$extends(
     readReplicas({
@@ -925,15 +922,43 @@ function getClient() {
   );
 
   log('Prisma initialized (with replica)');
-  globalThis[PRISMA] ??= extended;
 
   return extended;
 }
 
-const client = (globalThis[PRISMA] || getClient()) as ReturnType<typeof getClient>;
+const workerClients = new WeakMap<object, ReturnType<typeof createPrismaClient>>();
+
+function getRuntimeClient(): ReturnType<typeof getClient> {
+  if (process.env.ANALYTICS_WORKER_PREVIEW !== '1') {
+    globalThis[PRISMA] ??= getClient();
+    return globalThis[PRISMA];
+  }
+
+  // Workers sockets belong to the request that opened them. Both report queries
+  // can share this pool without reusing a socket from another request.
+  const { ctx, env } = getCloudflareContext();
+  const existing = workerClients.get(ctx);
+  if (existing) return existing;
+
+  const hyperdrive = (env as { HYPERDRIVE?: { connectionString: string } }).HYPERDRIVE;
+  const connectionString = hyperdrive?.connectionString ?? process.env.DATABASE_URL;
+  if (!connectionString || getSchema() !== 'umami') {
+    throw new Error('The preview requires the umami database schema.');
+  }
+
+  const adapter = new PrismaPg(
+    { connectionString, max: 2, connectionTimeoutMillis: 5000 },
+    { schema: 'umami' },
+  );
+  const scopedClient = createPrismaClient(adapter);
+  workerClients.set(ctx, scopedClient);
+  return scopedClient;
+}
 
 export default {
-  client,
+  get client() {
+    return getRuntimeClient();
+  },
   transaction,
   getAddIntervalQuery,
   getCastColumnQuery,

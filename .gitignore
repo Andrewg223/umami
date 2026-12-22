@@ -15,6 +15,10 @@ package-lock.json
 # next.js
 next-env.d.ts
 /.next
+/.open-next
+/.wrangler
+/.dev.vars
+/.dev.vars.*
 /out
 
 # production

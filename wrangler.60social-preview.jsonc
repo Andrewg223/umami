@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "60social-umami-preview",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-10-26",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 1000 },
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "ANALYTICS_WORKER_PREVIEW": "1",
+    "ANALYTICS_VISITOR_CODE": "derived-daily",
+    "ANALYTICS_STORE_CITY_REGION": "0",
+    "ANALYTICS_GEO_FILE": "off",
+    "DISABLE_TELEMETRY": "1",
+    "SALT_ROTATION": "daily"
+  }
+}

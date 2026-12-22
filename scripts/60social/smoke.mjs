@@ -9,13 +9,93 @@ const domain = marker + '.example';
 const readerName = marker + '-reader';
 const userAgent =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
-const window = 'period=today&timezone=Europe%2FLondon';
+const startAt = Date.now() - 300_000;
 const create = (path, body, token) => call(path, { method: 'POST', body, token });
 const collectorHeaders = {
   'x-60social-collector-key': secret('collector-key'),
   'user-agent': userAgent,
 };
 const deletions = [];
+const denied = [401, 403];
+
+function websiteReads(websiteId, range) {
+  const site = '/websites/' + websiteId;
+  const report = (path, params = {}) =>
+    site + '/' + path + '?' + new URLSearchParams({ ...range, ...params });
+  return [
+    site,
+    report('stats', { compare: 'prev' }),
+    report('pageviews', { unit: 'day' }),
+    site + '/active',
+    '/realtime/' + websiteId + '?timezone=Europe%2FLondon',
+    report('metrics', { type: 'referrer', limit: '10' }),
+    report('utm/metrics', { type: 'utm_campaign' }),
+    report('attribution', { model: 'last-click', type: 'event', step: 'sample_contact_click' }),
+    report('metrics', { type: 'path', limit: '10', offset: '0' }),
+    report('metrics', { type: 'entry' }),
+    report('metrics', { type: 'exit' }),
+    report('breakdown', { fields: '["country","device"]' }),
+    report('metrics', { type: 'event', limit: '10' }),
+    report('events/stats', { event: 'sample_contact_click' }),
+    report('goals/stats', { type: 'event', value: 'sample_contact_click' }),
+    report('funnels/stats', {
+      window: '30',
+      steps: JSON.stringify([
+        { type: 'path', value: '/sample-second' },
+        { type: 'event', value: 'sample_contact_click' },
+      ]),
+    }),
+    report('retention'),
+    site + '/segments?page=1&pageSize=10',
+    report('journeys', { steps: '3', startStep: '/sample-first' }),
+    report('revenue/stats', { currency: 'GBP' }),
+    report('event-data/values', { eventName: 'sample_search', propertyName: 'term' }),
+    report('annotations', { page: '1', pageSize: '10' }),
+    report('performance/stats'),
+    report('errors/stats'),
+    report('errors'),
+  ];
+}
+
+async function assertDenied(path, token) {
+  const { status } = await call(path, { token, allow: denied });
+  assert.ok(denied.includes(status), 'Unexpected access to ' + path);
+  return status;
+}
+
+async function checkReadIsolation(a, b, range, adminToken, readerToken) {
+  const failures = [];
+  for (const path of websiteReads(b, range)) {
+    try {
+      const [admin, reader, anonymous] = await Promise.all([
+        call(path, { token: adminToken }),
+        assertDenied(path, readerToken),
+        assertDenied(path),
+      ]);
+      console.log(path + ' returned admin/reader A/anonymous ' + [admin.status, reader, anonymous]);
+    } catch (error) {
+      failures.push(error.message);
+    }
+  }
+  const charts = ids => '/websites/charts?' + new URLSearchParams({ ...range, ids });
+  const { result: adminCharts } = await call(charts(b), { token: adminToken });
+  assert.ok(Object.hasOwn(adminCharts.data, b), 'Admin chart omitted site B');
+  const { result: otherCharts } = await call(charts(b), { token: readerToken });
+  assert.deepEqual(Object.keys(otherCharts.data), []);
+  const { result: mixedCharts } = await call(charts(a + ',' + b), { token: readerToken });
+  assert.deepEqual(Object.keys(mixedCharts.data), [a]);
+  await assertDenied(charts(a + ',' + b));
+  await assertDenied('/admin/websites', readerToken);
+  await assertDenied('/admin/websites');
+  await assertDenied('/websites?includeTeams=true');
+  const { result: readerSites } = await call('/websites?includeTeams=true', { token: readerToken });
+  assert.ok(readerSites.data.some(site => site.id === a));
+  assert.ok(readerSites.data.every(site => site.id !== b));
+  const missingShare = await call('/share/' + marker, { allow: [404] });
+  assert.equal(missingShare.status, 404);
+  console.log('Both chart requests excluded B for reader A. Anonymous charts and lists were denied. Unprovisioned share returned 404.');
+  if (failures.length) throw new Error(failures.join('\n'));
+}
 
 async function run(token) {
   const websites = [];
@@ -88,29 +168,37 @@ async function run(token) {
     const optOut = await send(a.websiteId, '/sample-opt-out', {}, { 'sec-gpc': '1' });
     assert.equal(optOut.reason, 'privacy-preference');
 
-    const stats = id => '/websites/' + id + '/stats?' + window;
+    const range = { startAt, endAt: Date.now() + 300_000, timezone: 'Europe/London' };
+    const query = new URLSearchParams(range);
+    const stats = id => '/websites/' + id + '/stats?' + query;
     for (const { websiteId: id } of websites) {
       const { result } = await call(stats(id), { token });
       assert.equal(result.pageviews, 2);
       assert.equal(result.visitors, 1);
-      const eventStats = await call('/websites/' + id + '/events/stats?' + window, { token });
+      const eventStats = await call('/websites/' + id + '/events/stats?' + query, { token });
       assert.equal(eventStats.result?.data?.events, 1);
     }
+    const statsStarted = performance.now();
     const own = await call(stats(a.websiteId), { token: reader.token });
+    console.log('Warm authenticated stats HTTP request: ' + Math.round(performance.now() - statsStarted) + ' ms.');
     assert.equal(own.result.visitors, 1);
-    const other = await call(stats(b.websiteId), { token: reader.token, allow: [401, 403] });
-    assert.ok([401, 403].includes(other.status));
+    assert.equal(own.result.pageviews, 2);
     const recording = await call('/record', {
       method: 'POST',
+      headers: collectorHeaders,
       body: { type: 'heatmap' },
       allow: [404],
     });
     assert.equal(recording.status, 404);
+    const recorderConfig = await call('/websites/' + a.websiteId + '/recorder', {
+      token: reader.token,
+      allow: [404],
+    });
+    assert.equal(recorderConfig.status, 404);
     console.log(
-      'Both sites returned 2 views, 1 visitor and 1 event. Reader A was denied site B (' +
-        other.status +
-        '). GPC and recorder gate passed.',
+      'Both sites returned 2 views, 1 visitor and 1 event. GPC wrote zero views. Recorder and config returned 404.',
     );
+    await checkReadIsolation(a.websiteId, b.websiteId, range, token, reader.token);
   } finally {
     execFileSync(
       'security',
@@ -121,6 +209,15 @@ async function run(token) {
 }
 
 try {
+  const firstRequestStarted = performance.now();
+  const oldLogin = await call('/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'umami' },
+    allow: [401],
+  });
+  assert.equal(oldLogin.status, 401);
+  assert.ok(!oldLogin.result?.token);
+  console.log('Seeded admin login returned 401. First HTTP request: ' + Math.round(performance.now() - firstRequestStarted) + ' ms.');
   const token = await adminLogin();
   try {
     await run(token);

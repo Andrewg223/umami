@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import bcrypt from 'bcryptjs';
-import { sbsqlPath, secret } from './api.mjs';
+import { adminLogin, call, endpoint, sbsqlPath, secret } from './api.mjs';
 
 const sql = String.raw`
 \getenv admin_hash TASK651_ADMIN_PASSWORD_HASH
@@ -16,6 +16,11 @@ SELECT COUNT(*) FROM changed;
 `;
 
 try {
+  const { hostname } = new URL(endpoint());
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost') {
+    throw new Error('Admin bootstrap requires the loopback engine origin.');
+  }
+
   const password = secret('admin-password');
   if (password.length < 32 || Buffer.byteLength(password) > 72) {
     throw new Error('Provide a 32 to 72 byte random admin password in the Keychain.');
@@ -26,11 +31,20 @@ try {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'ignore'],
   }).trim();
-  if (count !== '1')
-    throw new Error(
-      'Seeded admin not updated. Verify bootstrap state before exposing any endpoint.',
-    );
-  console.log('The seeded Test administrator password was replaced.');
+  if (count !== '1' && count !== '0') {
+    throw new Error('Unexpected seeded admin update count.');
+  }
+
+  const original = await call('/auth/login', {
+    method: 'POST',
+    body: { username: 'admin', password: 'umami' },
+    allow: [401],
+  });
+  if (original.status !== 401 || original.result?.token) {
+    throw new Error('Loopback still accepts the seeded admin login.');
+  }
+  await adminLogin();
+  console.log('Loopback verification passed. Seeded admin login returned 401 and the Keychain admin logged in.');
 } catch (error) {
   console.error(error.status ? 'Test schema admin bootstrap failed.' : error.message);
   process.exitCode = 1;

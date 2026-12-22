@@ -3,6 +3,10 @@ import { beforeAll, describe, expect, test, vi } from 'vitest';
 process.env.DATABASE_URL ??= 'postgresql://user:pass@localhost:5432/umami?schema=public';
 delete process.env.DATABASE_REPLICA_URL;
 
+const getCloudflareContext = vi.hoisted(() => vi.fn());
+
+vi.mock('@opennextjs/cloudflare', () => ({ getCloudflareContext }));
+
 vi.mock('@prisma/adapter-pg', () => ({
   PrismaPg: class PrismaPg {},
 }));
@@ -28,6 +32,21 @@ let prisma!: typeof import('./prisma').default;
 
 beforeAll(async () => {
   ({ getRawQueryClient, default: prisma } = await import('./prisma'));
+});
+
+test('Workers use one Prisma client per request', () => {
+  vi.stubEnv('ANALYTICS_WORKER_PREVIEW', '1');
+  vi.stubEnv('DATABASE_URL', 'postgresql://localhost:5432/unused?schema=umami');
+  try {
+    getCloudflareContext.mockReturnValue({ ctx: {}, env: {} });
+    const first = prisma.client;
+    expect(prisma.client).toBe(first);
+
+    getCloudflareContext.mockReturnValue({ ctx: {}, env: {} });
+    expect(prisma.client).not.toBe(first);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 interface RawQueryClient {
